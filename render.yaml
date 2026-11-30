@@ -1,8 +1,25 @@
+# Blueprint do Render.
+#
+# Os dados ficam num PostgreSQL EXTERNO ao container, então sobrevivem a reinícios,
+# deploys e ao "sono" do plano gratuito. O DATABASE_URL é pedido na criação do
+# Blueprint (sync: false) - cole a URL do banco escolhido (veja o README):
+#   - Neon (gratuito e sem expiração)            -> região AWS US East (N. Virginia)
+#   - Render Postgres pago (Basic)               -> mesma região deste serviço
+#
+# Atenção: o Render Postgres no plano FREE expira em 30 dias e é apagado após
+# mais 14 dias - não serve para persistência de longo prazo.
+
 services:
   - type: web
     name: solar-tracker-backend
-    env: docker
+    runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
-    region: southamerica-east1
+    region: virginia          # o Render não tem região na América do Sul; Virginia é a mais próxima
+    healthCheckPath: /health
     autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false           # o Render pede o valor ao criar o Blueprint
+      - key: API_KEY
+        sync: false           # mesma chave configurada no firmware do ESP32

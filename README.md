@@ -1,20 +1,23 @@
 # Solar Tracker Server
 
-Backend em **FastAPI** com banco **SQLite** e dashboard web em tempo real para um solar tracker de 2 eixos
+Backend em **FastAPI** com banco **SQLite** (local) ou **PostgreSQL** (Render) e dashboard web em tempo real para um solar tracker de 2 eixos
 (ESP32-S3 + 4 LDRs + 2 servos + INA219).
 Baseado no projeto `Mqtt_Server_GPS_Location`, trocando MQTT por **HTTP** e Socket.IO por **WebSocket nativo**.
 
 ```
-ESP32-S3 ──HTTP POST /api/readings──▶ FastAPI ──▶ SQLite
+ESP32-S3 ──HTTP POST /api/readings──▶ FastAPI ──▶ SQLite (local) / PostgreSQL (Render)
                                         │
                                         └──WebSocket /ws──▶ Dashboard (navegador)
 ```
+
+> 📘 **Passo a passo para ligar o ESP32 ao servidor (local e Render): [TUTORIAL.md](TUTORIAL.md)**
 
 ## Estrutura
 
 | Arquivo | Descrição |
 |---|---|
-| `app.py` | API FastAPI, banco SQLite e WebSocket |
+| `TUTORIAL.md` | Tutorial de integração ESP32 ↔ servidor (local e Render) |
+| `app.py` | API FastAPI, banco (SQLite ou PostgreSQL) e WebSocket |
 | `templates/index.html` | Dashboard (Chart.js) |
 | `esp32/solar_tracker/solar_tracker.ino` | Firmware completo: rastreamento + INA219 + envio HTTP |
 | `simulator.py` | Simula o ESP32 enviando leituras fictícias |
@@ -46,7 +49,8 @@ python simulator.py --url http://localhost:8000 --interval 1
 
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `DATABASE` | `./db.sqlite` | Caminho do banco SQLite |
+| `DATABASE_URL` | *(vazia)* | URL do PostgreSQL. Se definida, usa Postgres; se vazia, usa SQLite |
+| `DATABASE` | `./db.sqlite` | Caminho do banco SQLite (só quando não há `DATABASE_URL`) |
 | `API_KEY` | *(vazia)* | Se definida, o `POST /api/readings` exige o cabeçalho `X-API-Key` com esse valor |
 | `PORT` | `8000` | Porta HTTP (o Render define sozinho) |
 
@@ -117,6 +121,7 @@ Payloads inválidos retornam **422** com o detalhe do campo; chave errada retorn
 | `GET` | `/api/readings?limit=100&since=<ISO>` | Lista leituras (mais antiga → mais recente) |
 | `GET` | `/api/readings/latest` | Última leitura |
 | `GET` | `/api/stats` | Contagem, máximos e médias |
+| `GET` | `/health` | Verifica servidor e banco (usado pelo Render) |
 | `WS` | `/ws` | Evento `{"event": "nova_leitura", "data": {...}}` a cada POST |
 | `GET` | `/` | Dashboard |
 
@@ -128,21 +133,59 @@ curl -X POST http://localhost:8000/api/readings \
 
 ## Banco de dados
 
-Tabela `readings` (criada automaticamente; bancos da versão anterior são migrados sem perder dados):
+O banco é escolhido pela variável `DATABASE_URL`:
+
+- **Local (sem `DATABASE_URL`):** SQLite em `db.sqlite`. Bancos da versão anterior são migrados sem perder dados.
+- **Render (com `DATABASE_URL`):** PostgreSQL. A tabela é criada automaticamente no primeiro start.
+  Aceita URLs `postgres://` e `postgresql://` (formato do Render e do Neon).
+
+Tabela `readings`:
 
 ```sql
-id INTEGER PK, timestamp TEXT,               -- ISO 8601 em UTC
-ldr_bl REAL, ldr_br REAL, ldr_ur REAL, ldr_ul REAL,
-servo_h REAL, servo_v REAL,
-current REAL NULL, voltage REAL NULL, power REAL NULL
+id         -- INTEGER (SQLite) / BIGINT IDENTITY (Postgres)
+timestamp  TEXT      -- ISO 8601 em UTC
+ldr_bl, ldr_br, ldr_ur, ldr_ul, servo_h, servo_v   -- NOT NULL
+current, voltage, power                            -- NULL se o INA219 falhou
 ```
 
-## Deploy no Render
+Para testar o modo Postgres localmente:
 
-O `render.yaml` e o `Dockerfile` já estão prontos. Defina `API_KEY` nas variáveis de ambiente do serviço e
-use a mesma chave no firmware. Use `https://` no `SERVER_URL` — o firmware detecta e usa `WiFiClientSecure`.
+```bash
+docker run -d --name solar-pg -e POSTGRES_PASSWORD=senha -e POSTGRES_DB=solar -p 5432:5432 postgres:16-alpine
+DATABASE_URL=postgres://postgres:senha@localhost:5432/solar uvicorn app:app --reload
+```
 
+## Deploy no Render (com dados persistentes)
+
+O disco do container no Render é **efêmero**: tudo que é gravado nele (inclusive um `db.sqlite`) some a cada
+deploy, reinício ou quando o plano gratuito "dorme". Por isso, no Render os dados ficam num **PostgreSQL fora do
+container**, indicado pela variável `DATABASE_URL`.
+
+### 1. Crie o banco PostgreSQL
+
+| Opção | Custo | Persistência | Observação |
+|---|---|---|---|
+| **Neon** (neon.tech) | gratuito | permanente | Recomendado. Crie o projeto na região **AWS US East (N. Virginia)**, perto do serviço no Render |
+| **Render Postgres – plano pago** | pago | permanente | Crie na **mesma região** do serviço (Virginia) e use a *Internal Database URL* |
+| ~~Render Postgres – plano Free~~ | gratuito | **expira em 30 dias** | Após mais 14 dias de carência o Render **apaga** o banco. Não use para guardar histórico |
+
+No Neon: *Dashboard → Connect* → copie a connection string (`postgresql://...neon.tech/neondb?sslmode=require`).
+
+### 2. Crie o serviço pelo Blueprint
+
+1. Suba esta pasta para um repositório no GitHub.
+2. No Render: *New → Blueprint* → selecione o repositório (ele lê o `render.yaml`).
+3. O Render pede duas variáveis:
+   - `DATABASE_URL`: a URL do passo 1;
+   - `API_KEY`: uma senha qualquer (use a mesma no `API_KEY` do firmware).
+4. Após o deploy, `https://<seu-app>.onrender.com/health` deve responder `{"status":"ok","database":"postgresql"}`.
+
+No firmware use `SERVER_URL = "https://<seu-app>.onrender.com/api/readings"`.
+
+### Observações
+
+- O Render não tem região na América do Sul; o `render.yaml` usa **Virginia** (mais próxima do Brasil).
 - No plano gratuito o serviço "dorme" após inatividade; o primeiro POST pode falhar por timeout enquanto ele
-  acorda. O firmware guarda a leitura e tenta de novo, então nada se perde.
-- O disco do plano gratuito é **efêmero**: o `db.sqlite` é apagado a cada deploy/reinício. Para manter o
-  histórico, adicione um Persistent Disk e aponte `DATABASE` para ele (ex.: `DATABASE=/data/db.sqlite`).
+  acorda. O firmware guarda a leitura na fila e tenta de novo, então nada se perde.
+- O Neon também "dorme" quando ocioso; a primeira consulta depois disso leva ~1 s a mais. O servidor reconecta
+  sozinho (`pool_pre_ping`).
