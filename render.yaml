@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: solar-tracker-backend
+    env: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    region: southamerica-east1
+    autoDeploy: true

@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Solar Tracker — Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        :root {
+            color-scheme: light;
+            --bg: #f6f6f4;
+            --surface: #ffffff;
+            --border: #e4e4e0;
+            --grid: #ececea;
+            --text: #191919;
+            --text-2: #666666;
+            --s1: #257de0; /* blue   */
+            --s2: #f47230; /* orange */
+            --s3: #00b894; /* aqua   */
+            --s4: #f2a600; /* yellow */
+            --seq-lo: #cce3fd;
+            --seq-hi: #0e3d7e;
+            --good: #008a17;
+            --critical: #d93636;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                color-scheme: dark;
+                --bg: #111111;
+                --surface: #191919;
+                --border: #2c2c2c;
+                --grid: #262626;
+                --text: #efefef;
+                --text-2: #9c9c9c;
+                --s1: #338ced;
+                --s2: #e76624;
+                --s3: #00a888;
+                --s4: #d28e05;
+                --seq-lo: #1b2a3d;
+                --seq-hi: #84b9f3;
+                --good: #0aac23;
+                --critical: #eb6263;
+            }
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+        }
+
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 24px;
+            border-bottom: 1px solid var(--border);
+            background: var(--surface);
+        }
+
+        h1 { font-size: 1.25rem; margin: 0; }
+        h2 { font-size: .95rem; margin: 0 0 12px; font-weight: 600; }
+
+        .muted { color: var(--text-2); font-size: .8rem; }
+
+        .toolbar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+
+        select {
+            font: inherit;
+            padding: 4px 8px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--text);
+        }
+
+        .status { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; }
+        .status .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--critical); }
+        .status.online .dot { background: var(--good); }
+
+        main { padding: 20px 24px 40px; display: grid; gap: 16px; max-width: 1400px; margin: 0 auto; }
+
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 16px;
+        }
+
+        .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }
+        .kpi .label { color: var(--text-2); font-size: .8rem; }
+        .kpi .value { font-size: 1.9rem; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 4px; }
+        .kpi .unit { font-size: .9rem; color: var(--text-2); font-weight: 400; margin-left: 2px; }
+
+        .row { display: grid; gap: 16px; grid-template-columns: 320px 1fr; }
+        .row-3 { display: grid; gap: 16px; grid-template-columns: repeat(3, 1fr); }
+        @media (max-width: 1000px) { .row, .row-3 { grid-template-columns: 1fr; } }
+
+        /* Grade dos LDRs na mesma disposição física do sensor */
+        .ldr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; border-radius: 10px; overflow: hidden; }
+        .ldr {
+            aspect-ratio: 1.3;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: var(--seq-lo);
+            transition: background .4s;
+        }
+        .ldr .name { font-size: .75rem; opacity: .85; }
+        .ldr .v { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+        .balance { margin-top: 12px; display: grid; gap: 4px; font-size: .85rem; font-variant-numeric: tabular-nums; }
+        .balance div { display: flex; justify-content: space-between; }
+
+        .chart-box { position: relative; height: 240px; }
+
+        table { width: 100%; border-collapse: collapse; font-size: .82rem; font-variant-numeric: tabular-nums; }
+        th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+        th:first-child, td:first-child { text-align: left; }
+        th { color: var(--text-2); font-weight: 500; position: sticky; top: 0; background: var(--surface); }
+        .table-wrap { max-height: 360px; overflow: auto; }
+    </style>
+</head>
+
+<body>
+    <header>
+        <div>
+            <h1>☀️ Solar Tracker</h1>
+            <div class="muted" id="last-update">Aguardando dados…</div>
+            <div class="muted" id="panel-status"></div>
+        </div>
+        <div class="toolbar">
+            <label class="muted">Janela
+                <select id="limit">
+                    <option value="50">50 leituras</option>
+                    <option value="200" selected>200 leituras</option>
+                    <option value="1000">1000 leituras</option>
+                </select>
+            </label>
+            <span class="status" id="status"><span class="dot"></span><span id="status-text">Desconectado</span></span>
+        </div>
+    </header>
+
+    <main>
+        <section class="kpis">
+            <div class="card kpi"><div class="label">Tensão do painel</div><div class="value"><span id="k-voltage">—</span><span class="unit">V</span></div></div>
+            <div class="card kpi"><div class="label">Corrente do painel</div><div class="value"><span id="k-current">—</span><span class="unit">mA</span></div></div>
+            <div class="card kpi"><div class="label">Potência</div><div class="value"><span id="k-power">—</span><span class="unit">mW</span></div></div>
+            <div class="card kpi"><div class="label">Servo horizontal</div><div class="value"><span id="k-servo_h">—</span><span class="unit">°</span></div></div>
+            <div class="card kpi"><div class="label">Servo vertical</div><div class="value"><span id="k-servo_v">—</span><span class="unit">°</span></div></div>
+        </section>
+
+        <section class="row">
+            <div class="card">
+                <h2>LDRs (leitura atual)</h2>
+                <div class="ldr-grid">
+                    <div class="ldr" id="c-ldr_ul"><span class="name">Upper Left</span><span class="v">—</span></div>
+                    <div class="ldr" id="c-ldr_ur"><span class="name">Upper Right</span><span class="v">—</span></div>
+                    <div class="ldr" id="c-ldr_bl"><span class="name">Bottom Left</span><span class="v">—</span></div>
+                    <div class="ldr" id="c-ldr_br"><span class="name">Bottom Right</span><span class="v">—</span></div>
+                </div>
+                <div class="balance">
+                    <div><span class="muted">Δ horizontal (esq − dir)</span><span id="d-h">—</span></div>
+                    <div><span class="muted">Δ vertical (cima − baixo)</span><span id="d-v">—</span></div>
+                </div>
+            </div>
+            <div class="card">
+                <h2>LDRs ao longo do tempo</h2>
+                <div class="chart-box" style="height: 300px"><canvas id="ch-ldr"></canvas></div>
+            </div>
+        </section>
+
+        <section class="row-3">
+            <div class="card"><h2>Tensão (V)</h2><div class="chart-box"><canvas id="ch-voltage"></canvas></div></div>
+            <div class="card"><h2>Corrente (mA)</h2><div class="chart-box"><canvas id="ch-current"></canvas></div></div>
+            <div class="card"><h2>Potência (mW)</h2><div class="chart-box"><canvas id="ch-power"></canvas></div></div>
+        </section>
+
+        <section class="card">
+            <h2>Posição dos servos (°)</h2>
+            <div class="chart-box"><canvas id="ch-servo"></canvas></div>
+        </section>
+
+        <section class="card">
+            <h2>Últimas leituras</h2>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Horário</th><th>UL</th><th>UR</th><th>BL</th><th>BR</th>
+                            <th>Servo H</th><th>Servo V</th><th>Tensão (V)</th><th>Corrente (mA)</th><th>Potência (mW)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tbody"></tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        const fmt = (v, d = 2) => (v === null || v === undefined ? "—" : Number(v).toFixed(d));
+        const fmtTime = (ts) => new Date(ts).toLocaleTimeString("pt-BR");
+        const fmtDateTime = (ts) => new Date(ts).toLocaleString("pt-BR");
+
+        let maxPoints = Number(document.querySelector("#limit").value);
+        const TABLE_ROWS = 50;
+
+        // ---------- Rótulo direto no final de cada linha (para séries múltiplas) ----------
+        const endLabels = {
+            id: "endLabels",
+            afterDatasetsDraw(chart, _args, opts) {
+                if (!opts || !opts.enabled) return;
+                const { ctx } = chart;
+                ctx.save();
+                ctx.font = "12px system-ui, sans-serif";
+                ctx.fillStyle = css("--text");
+                ctx.textBaseline = "middle";
+                const labels = [];
+                chart.data.datasets.forEach((ds, i) => {
+                    const meta = chart.getDatasetMeta(i);
+                    if (meta.hidden || !meta.data.length) return;
+                    const pt = meta.data[meta.data.length - 1];
+                    labels.push({ text: ds.label, x: pt.x + 6, y: pt.y });
+                });
+                // Evita sobreposição: empurra rótulos para baixo e recentraliza o bloco
+                const GAP = 15;
+                labels.sort((a, b) => a.y - b.y);
+                for (let i = 1; i < labels.length; i++) {
+                    labels[i].y = Math.max(labels[i].y, labels[i - 1].y + GAP);
+                }
+                const overflow = labels.length ? labels[labels.length - 1].y - chart.chartArea.bottom : 0;
+                if (overflow > 0) labels.forEach((l) => (l.y -= overflow));
+                labels.forEach((l) => ctx.fillText(l.text, l.x, l.y));
+                ctx.restore();
+            },
+        };
+        Chart.register(endLabels);
+
+        function baseOptions({ legend = false, directLabels = false } = {}) {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: false,
+                interaction: { mode: "index", intersect: false },
+                layout: { padding: { right: directLabels ? 90 : 8 } },
+                elements: {
+                    line: { borderWidth: 2, tension: 0.25 },
+                    point: { radius: 0, hoverRadius: 4, hitRadius: 8 },
+                },
+                scales: {
+                    x: {
+                        ticks: { color: css("--text-2"), maxTicksLimit: 6, maxRotation: 0 },
+                        grid: { display: false },
+                        border: { color: css("--border") },
+                    },
+                    y: {
+                        ticks: { color: css("--text-2"), maxTicksLimit: 5 },
+                        grid: { color: css("--grid") },
+                        border: { display: false },
+                    },
+                },
+                plugins: {
+                    legend: {
+                        display: legend,
+                        position: "top",
+                        align: "start",
+                        labels: { color: css("--text"), boxWidth: 12, boxHeight: 2, padding: 12 },
+                    },
+                    tooltip: { backgroundColor: css("--surface"), titleColor: css("--text"), bodyColor: css("--text"),
+                               borderColor: css("--border"), borderWidth: 1, padding: 10, boxPadding: 4 },
+                    endLabels: { enabled: directLabels },
+                },
+            };
+        }
+
+        function makeChart(id, series, opts) {
+            return new Chart(document.getElementById(id), {
+                type: "line",
+                data: {
+                    labels: [],
+                    datasets: series.map((s) => ({
+                        label: s.label,
+                        key: s.key,
+                        colorVar: s.color,
+                        borderColor: css(s.color),
+                        backgroundColor: css(s.color),
+                        data: [],
+                    })),
+                },
+                options: baseOptions(opts),
+            });
+        }
+
+        const charts = {
+            ldr: makeChart("ch-ldr", [
+                { key: "ldr_ul", label: "Upper Left", color: "--s1" },
+                { key: "ldr_ur", label: "Upper Right", color: "--s2" },
+                { key: "ldr_bl", label: "Bottom Left", color: "--s3" },
+                { key: "ldr_br", label: "Bottom Right", color: "--s4" },
+            ], { legend: true, directLabels: true }),
+            voltage: makeChart("ch-voltage", [{ key: "voltage", label: "Tensão (V)", color: "--s1" }]),
+            current: makeChart("ch-current", [{ key: "current", label: "Corrente (mA)", color: "--s1" }]),
+            power: makeChart("ch-power", [{ key: "power", label: "Potência (mW)", color: "--s1" }]),
+            servo: makeChart("ch-servo", [
+                { key: "servo_h", label: "Horizontal", color: "--s1" },
+                { key: "servo_v", label: "Vertical", color: "--s2" },
+            ], { legend: true, directLabels: true }),
+        };
+
+        // Recolore os gráficos quando o tema do sistema muda
+        window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+            Object.values(charts).forEach((ch) => {
+                const legend = ch.options.plugins.legend.display;
+                const direct = ch.options.plugins.endLabels.enabled;
+                ch.options = baseOptions({ legend, directLabels: direct });
+                ch.data.datasets.forEach((ds) => { ds.borderColor = ds.backgroundColor = css(ds.colorVar); });
+                ch.update();
+            });
+        });
+
+        function pushToCharts(r) {
+            Object.values(charts).forEach((ch) => {
+                ch.data.labels.push(fmtTime(r.timestamp));
+                ch.data.datasets.forEach((ds) => ds.data.push(r[ds.key]));
+                while (ch.data.labels.length > maxPoints) {
+                    ch.data.labels.shift();
+                    ch.data.datasets.forEach((ds) => ds.data.shift());
+                }
+            });
+        }
+
+        function clearCharts() {
+            Object.values(charts).forEach((ch) => {
+                ch.data.labels = [];
+                ch.data.datasets.forEach((ds) => (ds.data = []));
+            });
+        }
+
+        function updateCharts() { Object.values(charts).forEach((ch) => ch.update()); }
+
+        // ---------- Painel "atual" ----------
+        function mix(a, b, t) {
+            const pa = a.match(/\w\w/g).map((h) => parseInt(h, 16));
+            const pb = b.match(/\w\w/g).map((h) => parseInt(h, 16));
+            return "rgb(" + pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(",") + ")";
+        }
+
+        // Mesmos critérios do teste do INA219 no ESP32
+        function panelStatus(r) {
+            if (r.voltage == null || r.current == null) return "sem dados do INA219";
+            if (r.current < -2) return "corrente negativa (VIN+ e VIN- trocados?)";
+            if (r.voltage < 0.5) return "sem tensão (painel no escuro ou desconectado)";
+            if (r.current < 2) return "tensão sem corrente (bateria cheia, sem bateria ou pouca luz)";
+            return "gerando e carregando";
+        }
+
+        function updateCurrent(r) {
+            document.querySelector("#k-voltage").textContent = fmt(r.voltage, 2);
+            document.querySelector("#k-current").textContent = fmt(r.current, 1);
+            document.querySelector("#k-power").textContent = fmt(r.power, 1);
+            document.querySelector("#k-servo_h").textContent = fmt(r.servo_h, 0);
+            document.querySelector("#k-servo_v").textContent = fmt(r.servo_v, 0);
+            document.querySelector("#last-update").textContent = "Última leitura: " + fmtDateTime(r.timestamp);
+            document.querySelector("#panel-status").textContent = "Painel: " + panelStatus(r);
+
+            // Intensidade relativa dos 4 LDRs (escala sequencial de uma cor)
+            const keys = ["ldr_ul", "ldr_ur", "ldr_bl", "ldr_br"];
+            const vals = keys.map((k) => r[k]);
+            const lo = Math.min(...vals), hi = Math.max(...vals);
+            keys.forEach((k) => {
+                const cell = document.getElementById("c-" + k);
+                const t = hi === lo ? 0.5 : (r[k] - lo) / (hi - lo);
+                cell.style.background = mix(css("--seq-lo").slice(1), css("--seq-hi").slice(1), 0.15 + t * 0.85);
+                cell.style.color = t > 0.55 ? (matchMedia("(prefers-color-scheme: dark)").matches ? "#111" : "#fff") : "";
+                cell.querySelector(".v").textContent = fmt(r[k], 0);
+            });
+
+            const dh = (r.ldr_ul + r.ldr_bl) - (r.ldr_ur + r.ldr_br);
+            const dv = (r.ldr_ul + r.ldr_ur) - (r.ldr_bl + r.ldr_br);
+            document.querySelector("#d-h").textContent = (dh > 0 ? "+" : "") + fmt(dh, 0);
+            document.querySelector("#d-v").textContent = (dv > 0 ? "+" : "") + fmt(dv, 0);
+        }
+
+        // ---------- Tabela ----------
+        const tbody = document.querySelector("#tbody");
+        function rowHtml(r) {
+            return `<td>${fmtDateTime(r.timestamp)}</td><td>${fmt(r.ldr_ul, 0)}</td><td>${fmt(r.ldr_ur, 0)}</td>
+                    <td>${fmt(r.ldr_bl, 0)}</td><td>${fmt(r.ldr_br, 0)}</td><td>${fmt(r.servo_h, 0)}</td>
+                    <td>${fmt(r.servo_v, 0)}</td><td>${fmt(r.voltage, 2)}</td><td>${fmt(r.current, 1)}</td><td>${fmt(r.power, 1)}</td>`;
+        }
+        function prependRow(r) {
+            const tr = document.createElement("tr");
+            tr.innerHTML = rowHtml(r);
+            tbody.prepend(tr);
+            while (tbody.rows.length > TABLE_ROWS) tbody.deleteRow(-1);
+        }
+
+        // ---------- Carga inicial via HTTP ----------
+        async function loadHistory() {
+            const res = await fetch(`/api/readings?limit=${maxPoints}`);
+            const json = await res.json();
+            clearCharts();
+            tbody.innerHTML = "";
+            json.data.forEach((r) => { pushToCharts(r); });
+            json.data.slice(-TABLE_ROWS).forEach(prependRow);
+            if (json.data.length) updateCurrent(json.data[json.data.length - 1]);
+            updateCharts();
+        }
+
+        document.querySelector("#limit").addEventListener("change", (e) => {
+            maxPoints = Number(e.target.value);
+            loadHistory();
+        });
+
+        // ---------- Tempo real via WebSocket ----------
+        const statusEl = document.querySelector("#status");
+        const statusText = document.querySelector("#status-text");
+
+        function connect() {
+            const proto = location.protocol === "https:" ? "wss" : "ws";
+            const ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+            ws.onopen = () => {
+                statusEl.classList.add("online");
+                statusText.textContent = "Ao vivo";
+            };
+            ws.onmessage = (ev) => {
+                const msg = JSON.parse(ev.data);
+                if (msg.event !== "nova_leitura") return;
+                pushToCharts(msg.data);
+                updateCharts();
+                updateCurrent(msg.data);
+                prependRow(msg.data);
+            };
+            ws.onclose = () => {
+                statusEl.classList.remove("online");
+                statusText.textContent = "Desconectado — reconectando…";
+                setTimeout(() => { loadHistory(); connect(); }, 3000);
+            };
+            // Ping periódico para manter a conexão viva em proxies (ex.: Render)
+            const ping = setInterval(() => {
+                if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+                else if (ws.readyState === WebSocket.CLOSED) clearInterval(ping);
+            }, 25000);
+        }
+
+        loadHistory().finally(connect);
+    </script>
+</body>
+
+</html>
