@@ -115,7 +115,7 @@ O valor de cada uma depende de onde o servidor está — veja a Parte A ou a Par
 
 ### A.1 Subir o servidor
 
-No terminal, dentro da pasta `Solar_Tracker_Server`:
+No terminal, na raiz do repositório (a pasta que tem o `app.py`):
 
 ```bash
 python -m venv .venv
@@ -231,19 +231,19 @@ Não é preciso criar tabelas: o servidor cria sozinho na primeira vez que sobe.
 
 ### B.2 Colocar o código no GitHub
 
-O `render.yaml` precisa estar na **raiz** do repositório. O jeito mais simples é criar um repositório só com
-o conteúdo da pasta `Solar_Tracker_Server`:
+O código já está no GitHub, no repositório `SOLAR_TRACKER_IOT`, com o `render.yaml` e o `Dockerfile` na
+**raiz** — que é onde o Render procura. Não é preciso criar outro repositório.
+
+Só garanta que a versão mais recente foi enviada antes de criar o serviço (e sempre que alterar o código):
 
 ```bash
-cd Solar_Tracker_Server
-git init
+git status                 # deve dizer "nothing to commit" e "up to date with 'origin/main'"
 git add .
-git commit -m "Solar Tracker server"
-git branch -M main
-git remote add origin https://github.com/<seu-usuario>/solar-tracker-server.git
-git push -u origin main
+git commit -m "descrição da mudança"
+git push
 ```
 
+Com `autoDeploy: true` no `render.yaml`, cada `git push` na branch `main` dispara um novo deploy sozinho.
 O `.gitignore` já impede que o `db.sqlite` local e o `.venv` subam.
 
 ### B.3 Criar o serviço no Render
@@ -251,19 +251,19 @@ O `.gitignore` já impede que o `db.sqlite` local e o `.venv` subam.
 **Opção 1 — Blueprint (recomendado, usa o `render.yaml`):**
 
 1. Em https://dashboard.render.com: **New → Blueprint**.
-2. Conecte sua conta do GitHub e escolha o repositório `solar-tracker-server`.
+2. Conecte sua conta do GitHub e escolha o repositório `SOLAR_TRACKER_IOT`.
 3. O Render lê o `render.yaml` e pede duas variáveis:
    - **`DATABASE_URL`**: a connection string do Neon (passo B.1).
    - **`API_KEY`**: invente uma senha (ex.: `solar-cimatec-8f3k2`). O ESP32 vai usar a mesma.
 4. Clique em **Apply** e aguarde o deploy (alguns minutos na primeira vez).
 
-**Opção 2 — Manual (se o código estiver numa subpasta de outro repositório):**
+**Opção 2 — Manual (sem Blueprint):**
 
-1. **New → Web Service** → escolha o repositório.
+1. **New → Web Service** → escolha o repositório `SOLAR_TRACKER_IOT`.
 2. Preencha:
    - **Language:** Docker
    - **Region:** Virginia (US East)
-   - **Root Directory:** `Solar_Tracker_Server` (o caminho da pasta dentro do repositório)
+   - **Root Directory:** deixe **vazio** (o `Dockerfile` está na raiz)
    - **Instance Type:** Free
 3. Em **Environment Variables**, adicione `DATABASE_URL` e `API_KEY` (como no passo anterior).
 4. Em **Advanced → Health Check Path**, coloque `/health`.

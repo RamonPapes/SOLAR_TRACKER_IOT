@@ -1,4 +1,6 @@
-fastapi
-uvicorn[standard]
-sqlalchemy>=2.0
-psycopg[binary]>=3.2
+# Versões fixas: o build no Render instala sempre exatamente estas (testadas com Python 3.12)
+fastapi==0.165.0
+pydantic==2.14.4
+uvicorn[standard]==0.55.0
+sqlalchemy==2.1.9
+psycopg[binary]==3.3.9
