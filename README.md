@@ -155,37 +155,46 @@ docker run -d --name solar-pg -e POSTGRES_PASSWORD=senha -e POSTGRES_DB=solar -p
 DATABASE_URL=postgres://postgres:senha@localhost:5432/solar uvicorn app:app --reload
 ```
 
-## Deploy no Render (com dados persistentes)
+## Deploy no Render
 
 O disco do container no Render é **efêmero**: tudo que é gravado nele (inclusive um `db.sqlite`) some a cada
 deploy, reinício ou quando o plano gratuito "dorme". Por isso, no Render os dados ficam num **PostgreSQL fora do
 container**, indicado pela variável `DATABASE_URL`.
 
-### 1. Crie o banco PostgreSQL
+O `render.yaml` cria **o banco e o servidor juntos**, no mesmo painel do Render, e liga um ao outro sozinho
+(o `DATABASE_URL` recebe a URL interna do banco).
 
-| Opção | Custo | Persistência | Observação |
-|---|---|---|---|
-| **Neon** (neon.tech) | gratuito | permanente | Recomendado. Crie o projeto na região **AWS US East (N. Virginia)**, perto do serviço no Render |
-| **Render Postgres – plano pago** | pago | permanente | Crie na **mesma região** do serviço (Virginia) e use a *Internal Database URL* |
-| ~~Render Postgres – plano Free~~ | gratuito | **expira em 30 dias** | Após mais 14 dias de carência o Render **apaga** o banco. Não use para guardar histórico |
+### Passo a passo (Blueprint)
 
-No Neon: *Dashboard → Connect* → copie a connection string (`postgresql://...neon.tech/neondb?sslmode=require`).
-
-### 2. Crie o serviço pelo Blueprint
-
-1. Suba esta pasta para um repositório no GitHub.
+1. O código precisa estar no GitHub, com o `render.yaml` na raiz (já está).
 2. No Render: *New → Blueprint* → selecione o repositório (ele lê o `render.yaml`).
-3. O Render pede duas variáveis:
-   - `DATABASE_URL`: a URL do passo 1;
+3. O Render mostra o que vai criar — o banco `solar-tracker-db` e o serviço `solar-tracker-backend` — e pede
+   só uma variável:
    - `API_KEY`: uma senha qualquer (use a mesma no `API_KEY` do firmware).
 4. Após o deploy, `https://<seu-app>.onrender.com/health` deve responder `{"status":"ok","database":"postgresql"}`.
 
 No firmware use `SERVER_URL = "https://<seu-app>.onrender.com/api/readings"`.
 
+### Limites do Render Postgres gratuito
+
+| | Render Postgres Free (atual) | Alternativas permanentes |
+|---|---|---|
+| Duração | **expira 30 dias** após a criação; após mais 14 dias o Render **apaga** o banco | Render Postgres pago (`plan: basic-256mb`) ou Neon gratuito |
+| Backup | não tem | — |
+| Quantidade | 1 banco gratuito por conta | — |
+
+Serve bem para testes e apresentações. Para guardar o histórico por mais tempo:
+
+- **Render pago:** troque `plan: free` por `plan: basic-256mb` no bloco `databases` do `render.yaml`
+  (ou faça o upgrade pelo painel antes de expirar — os dados são mantidos).
+- **Neon (gratuito, não expira):** crie o projeto na região *AWS US East (N. Virginia)*, copie a connection
+  string em *Connect*, remova o bloco `databases` do `render.yaml` e troque o `DATABASE_URL` por
+  `sync: false` (o Render vai pedir a URL). O `app.py` aceita as duas URLs sem mudança.
+
 ### Observações
 
 - O Render não tem região na América do Sul; o `render.yaml` usa **Virginia** (mais próxima do Brasil).
-- No plano gratuito o serviço "dorme" após inatividade; o primeiro POST pode falhar por timeout enquanto ele
-  acorda. O firmware guarda a leitura na fila e tenta de novo, então nada se perde.
-- O Neon também "dorme" quando ocioso; a primeira consulta depois disso leva ~1 s a mais. O servidor reconecta
-  sozinho (`pool_pre_ping`).
+  O banco fica na mesma região e só aceita conexões da rede interna do Render (`ipAllowList: []`).
+- No plano gratuito o serviço "dorme" após ~15 min sem acessos; o primeiro POST pode falhar por timeout enquanto
+  ele acorda (até ~1 min). O firmware guarda a leitura na fila e tenta de novo, então nada se perde.
+- Se a conexão com o banco cair, o servidor reconecta sozinho (`pool_pre_ping`).

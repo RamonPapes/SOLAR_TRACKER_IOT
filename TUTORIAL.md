@@ -212,22 +212,20 @@ Clique em **Upload**, abra o *Serial Monitor* em **115200 baud** e confira a sa�
 No Render o servidor fica acessível pela internet com HTTPS, e os dados vão para um banco **PostgreSQL** fora do
 servidor, então não se perdem quando o Render reinicia ou "adormece" o serviço.
 
-### B.1 Criar o banco de dados (Neon, gratuito)
+### B.1 O banco de dados (criado junto com o serviço)
 
-> Por que não o banco gratuito do próprio Render? Ele **expira em 30 dias** e é apagado 14 dias depois.
-> O Neon é gratuito e não expira. (Se preferir pagar, o Render Postgres pago também serve — use a
-> *Internal Database URL* e crie o banco na mesma região do serviço.)
+O banco é um **Render Postgres gratuito**, criado automaticamente pelo `render.yaml` no mesmo painel do
+servidor. Você não precisa criar nada à parte nem copiar URL: o Render liga o servidor ao banco sozinho
+(variável `DATABASE_URL`), pela rede interna, e as tabelas são criadas na primeira vez que o servidor sobe.
 
-1. Crie uma conta em https://neon.tech.
-2. *Create project* → nome `solar-tracker` → região **AWS US East 1 (N. Virginia)**
-   (a mesma região do servidor no Render; regiões distantes deixam tudo mais lento).
-3. No painel do projeto, clique em **Connect** e copie a *connection string*. Ela tem este formato:
-   ```
-   postgresql://usuario:senha@ep-xxxx.us-east-1.aws.neon.tech/neondb?sslmode=require
-   ```
-   Guarde-a: é o seu `DATABASE_URL`. Trate-a como senha.
-
-Não é preciso criar tabelas: o servidor cria sozinho na primeira vez que sobe.
+> ⚠️ **Limites do plano gratuito do Render Postgres:**
+> - o banco **expira 30 dias depois de criado**; depois disso há 14 dias de carência e então o Render
+>   **apaga o banco e todos os dados**;
+> - não tem backup, e só pode existir **1 banco gratuito por conta** (se já houver um, o Blueprint falha);
+> - o Render avisa por e-mail antes de expirar.
+>
+> Para testes e apresentações é suficiente. Para guardar o histórico por mais tempo, faça o upgrade do banco
+> para um plano pago no painel antes de expirar (os dados são mantidos) ou use o Neon (veja o `README.md`).
 
 ### B.2 Colocar o código no GitHub
 
@@ -252,20 +250,23 @@ O `.gitignore` já impede que o `db.sqlite` local e o `.venv` subam.
 
 1. Em https://dashboard.render.com: **New → Blueprint**.
 2. Conecte sua conta do GitHub e escolha o repositório `SOLAR_TRACKER_IOT`.
-3. O Render lê o `render.yaml` e pede duas variáveis:
-   - **`DATABASE_URL`**: a connection string do Neon (passo B.1).
+3. O Render lê o `render.yaml` e mostra o que vai criar: o banco **`solar-tracker-db`** e o serviço
+   **`solar-tracker-backend`**. Ele pede só uma variável:
    - **`API_KEY`**: invente uma senha (ex.: `solar-cimatec-8f3k2`). O ESP32 vai usar a mesma.
-4. Clique em **Apply** e aguarde o deploy (alguns minutos na primeira vez).
+
+   (O `DATABASE_URL` não aparece porque é preenchido sozinho com a URL do banco.)
+4. Clique em **Apply** e aguarde o deploy (alguns minutos na primeira vez — o banco é criado antes do serviço).
 
 **Opção 2 — Manual (sem Blueprint):**
 
-1. **New → Web Service** → escolha o repositório `SOLAR_TRACKER_IOT`.
-2. Preencha:
+1. **New → Postgres** → nome `solar-tracker-db`, região **Virginia (US East)**, plano **Free** → *Create Database*.
+   Quando ficar *Available*, copie a **Internal Database URL** na página do banco.
+2. **New → Web Service** → escolha o repositório `SOLAR_TRACKER_IOT` e preencha:
    - **Language:** Docker
    - **Region:** Virginia (US East)
    - **Root Directory:** deixe **vazio** (o `Dockerfile` está na raiz)
    - **Instance Type:** Free
-3. Em **Environment Variables**, adicione `DATABASE_URL` e `API_KEY` (como no passo anterior).
+3. Em **Environment Variables**, adicione `DATABASE_URL` (a *Internal Database URL* do passo 1) e `API_KEY`.
 4. Em **Advanced → Health Check Path**, coloque `/health`.
 5. **Create Web Service**.
 
@@ -278,7 +279,7 @@ O Render mostra a URL do serviço no topo da página, algo como `https://solar-t
    {"status":"ok","database":"postgresql"}
    ```
    Se aparecer `"database":"sqlite"`, o `DATABASE_URL` não foi configurado — os dados **não** estão sendo
-   guardados de forma permanente. Corrija em *Environment* e faça *Manual Deploy*.
+   guardados no banco e somem a cada reinício. Confira em *Environment* e faça *Manual Deploy*.
 2. Abra `https://<sua-url>/` para ver o dashboard.
 3. Opcional: teste um envio com a chave:
    ```bash
@@ -311,7 +312,9 @@ Clique em **Upload** e abra o *Serial Monitor* em **115200 baud**.
   que acorda, como o ESP32 envia a cada 2 s, ele não volta a dormir.
 - **Nada se perde no caminho:** se a internet ou o servidor caírem, o ESP32 guarda até 150 leituras
   (5 minutos) e envia depois, com o horário certo de cada uma.
-- **Dados permanentes:** reinícios e novos deploys não apagam nada, porque o banco está no Neon.
+- **Dados guardados no banco:** reinícios e novos deploys do servidor não apagam nada, porque os dados ficam
+  no Render Postgres, fora do servidor. Lembre só do prazo: o banco gratuito **expira 30 dias após a criação**
+  (veja B.1).
 
 ---
 
@@ -394,10 +397,11 @@ também não abre o dashboard:
 | Sintoma | O que fazer |
 |---|---|
 | Deploy falhou | Veja a aba **Logs** do deploy. Confira se o `Dockerfile` está na raiz do repositório (ou se o *Root Directory* está certo) |
-| `/health` dá erro 500 ou o serviço não sobe | `DATABASE_URL` errada. Copie de novo do Neon, incluindo o `?sslmode=require` |
+| `/health` dá erro 500 ou o serviço não sobe | Banco indisponível ou `DATABASE_URL` errada. Veja se o `solar-tracker-db` está *Available* no painel (e se não expirou). Na opção manual, use a *Internal Database URL* |
+| Blueprint falha ao criar o banco | Já existe um banco gratuito na conta (o limite é 1). Apague o antigo ou use-o pela opção manual |
 | `/health` mostra `"database":"sqlite"` | Falta a variável `DATABASE_URL` no serviço. Adicione em *Environment* |
 | Dashboard abre mas fica "Desconectado — reconectando…" | Recarregue a página. Se persistir, confira os Logs; o WebSocket usa a mesma URL do site |
-| Os dados sumiram depois de um deploy | O serviço está usando SQLite (veja a linha acima). Com o Neon configurado, os dados não somem |
+| Os dados sumiram depois de um deploy | O serviço está usando SQLite (veja a linha acima). Com o banco configurado, os dados não somem |
 
 ### Testar o servidor sem o ESP32
 
@@ -420,9 +424,9 @@ Se o simulador funciona e o ESP32 não, o problema está no Wi-Fi do ESP32 ou na
 
 | | Servidor local | Servidor no Render |
 |---|---|---|
-| Iniciar o servidor | `uvicorn app:app --host 0.0.0.0 --port 8000` | Blueprint no Render + banco no Neon |
+| Iniciar o servidor | `uvicorn app:app --host 0.0.0.0 --port 8000` | Blueprint no Render (cria servidor + banco) |
 | `SERVER_URL` | `http://<IP-do-PC>:8000/api/readings` | `https://<app>.onrender.com/api/readings` |
 | `API_KEY` | `""` (vazio) | a mesma configurada no Render |
 | Rede do ESP32 | mesma rede do computador | qualquer Wi-Fi 2,4 GHz com internet |
-| Banco | SQLite (`db.sqlite`) | PostgreSQL (Neon) — permanente |
+| Banco | SQLite (`db.sqlite`) | Render Postgres gratuito — expira em 30 dias |
 | Dashboard | `http://<IP-do-PC>:8000` | `https://<app>.onrender.com` |

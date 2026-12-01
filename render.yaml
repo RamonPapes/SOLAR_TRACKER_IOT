@@ -1,13 +1,22 @@
-# Blueprint do Render.
+# Blueprint do Render: cria o banco PostgreSQL e o servidor juntos, no mesmo painel.
 #
-# Os dados ficam num PostgreSQL EXTERNO ao container, então sobrevivem a reinícios,
-# deploys e ao "sono" do plano gratuito. O DATABASE_URL é pedido na criação do
-# Blueprint (sync: false) - cole a URL do banco escolhido (veja o README):
-#   - Neon (gratuito e sem expiração)            -> região AWS US East (N. Virginia)
-#   - Render Postgres pago (Basic)               -> mesma região deste serviço
+# O DATABASE_URL é preenchido sozinho com a URL interna do banco (fromDatabase).
+# Só o API_KEY é pedido na criação do Blueprint (sync: false).
 #
-# Atenção: o Render Postgres no plano FREE expira em 30 dias e é apagado após
-# mais 14 dias - não serve para persistência de longo prazo.
+# ATENÇÃO - Render Postgres no plano FREE:
+#   - expira 30 dias depois de criado; após mais 14 dias de carência o Render APAGA o banco;
+#   - não tem backup e só pode existir 1 banco gratuito por conta.
+#   Serve para testes e apresentações. Para guardar histórico de forma permanente, troque
+#   para um plano pago (plan: basic-256mb) ou use o Neon: remova o bloco "databases" e
+#   troque o DATABASE_URL por "sync: false", colando a URL do Neon (veja o README).
+
+databases:
+  - name: solar-tracker-db
+    databaseName: solar_tracker
+    user: solar
+    plan: free
+    region: virginia          # mesma região do serviço: a conexão é pela rede interna do Render
+    ipAllowList: []           # sem acesso pela internet; só o servidor (rede interna) acessa
 
 services:
   - type: web
@@ -20,6 +29,8 @@ services:
     autoDeploy: true
     envVars:
       - key: DATABASE_URL
-        sync: false           # o Render pede o valor ao criar o Blueprint
+        fromDatabase:
+          name: solar-tracker-db
+          property: connectionString   # URL interna (postgresql://...), o app.py já aceita
       - key: API_KEY
-        sync: false           # mesma chave configurada no firmware do ESP32
+        sync: false           # o Render pede o valor ao criar o Blueprint; use a mesma no firmware
