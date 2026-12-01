@@ -20,6 +20,10 @@
  *      Como o HTTP roda em outra tarefa, uma rede lenta NÃO trava o rastreamento.
  *      Se o Wi-Fi/servidor cair, as leituras ficam guardadas na fila (até FILA_TAMANHO)
  *      e são enviadas depois com o horário correto (obtido via NTP).
+ *    - tarefaControle() (núcleo 0): a cada CONTROL_POLL_MS pergunta ao servidor o modo dos servos.
+ *      AUTOMÁTICO (padrão ao ligar): segue a luz pelos LDRs.
+ *      MANUAL (ligado pelo dashboard, com senha): os servos vão até a posição dos sliders.
+ *      Se ficar CONTROL_TIMEOUT_MS sem falar com o servidor, volta sozinho para o automático.
  *
  *  Comandos no monitor serial (115200):
  *    r -> zera o pico de potência
@@ -49,6 +53,11 @@ const char* API_KEY = "";
 
 const unsigned long SEND_INTERVAL_MS = 2000;  // de quanto em quanto tempo envia uma leitura
 const int FILA_TAMANHO = 150;                 // 150 x 2 s = 5 min guardados sem rede
+
+// Controle manual pelo dashboard. A URL de consulta é montada a partir do SERVER_URL
+// (troca "/api/readings" por "/api/device/control"), então não há outra URL para configurar.
+const unsigned long CONTROL_POLL_MS    = 400;    // de quanto em quanto tempo consulta o modo
+const unsigned long CONTROL_TIMEOUT_MS = 30000;  // sem resposta por 30 s no manual -> volta ao automático
 
 // ==========================================================================
 //  Servos
@@ -113,6 +122,14 @@ struct Leitura {
 
 QueueHandle_t fila;
 
+// ==========================================================================
+//  Modo dos servos (escrito pela tarefaControle no núcleo 0, lido pelo loop no núcleo 1)
+// ==========================================================================
+volatile bool modoManual = false;  // começa SEMPRE no automático
+volatile int alvoHori = 90;        // posição pedida pelo dashboard (graus)
+volatile int alvoVert = 90;
+String urlControle;
+
 // Acumuladores da janela atual (médias enviadas a cada SEND_INTERVAL_MS)
 uint32_t somaBL = 0, somaBR = 0, somaUR = 0, somaUL = 0, nLdr = 0;
 float somaPainel_V = 0, somaCorrente_mA = 0, somaPotencia_mW = 0;
@@ -170,6 +187,24 @@ const char* situacaoPainel(const Leitura& r) {
 }
 
 // ==========================================================================
+//  Modo manual: aproxima cada servo do alvo 1 grau por passo (a cada 10 ms),
+//  para o movimento ser suave e sem picos de corrente.
+// ==========================================================================
+void passoManual() {
+  int alvoH = constrain(alvoHori, servohoriLimitLow, servohoriLimitHigh);
+  int alvoV = constrain(alvoVert, servovertLimitLow, servovertLimitHigh);
+
+  if (servohori != alvoH) {
+    servohori += (alvoH > servohori) ? 1 : -1;
+    horizontal.write(servohori);
+  }
+  if (servovert != alvoV) {
+    servovert += (alvoV > servovert) ? 1 : -1;
+    vertical.write(servovert);
+  }
+}
+
+// ==========================================================================
 //  Rastreamento (lógica idêntica ao código original)
 // ==========================================================================
 void passoRastreador() {
@@ -184,6 +219,12 @@ void passoRastreador() {
   somaUL += ld;
   somaUR += rd;
   nLdr++;
+
+  // No manual os LDRs continuam sendo lidos e enviados, mas quem manda nos servos é o dashboard
+  if (modoManual) {
+    passoManual();
+    return;
+  }
 
   int avt = (lt + rt) / 2;
   int avd = (ld + rd) / 2;
@@ -249,9 +290,10 @@ void fecharJanela() {
 
   if (r.temIna && r.power_mW > picoPotencia_mW) picoPotencia_mW = r.power_mW;
 
-  Serial.printf("LDR UL:%4u UR:%4u BL:%4u BR:%4u | Servo H:%3d V:%3d | "
+  Serial.printf("LDR UL:%4u UR:%4u BL:%4u BR:%4u | Servo H:%3d V:%3d %s | "
                 "Painel: %5.2f V | %6.1f mA | %6.1f mW | pico %6.1f mW | %s | fila %u\n",
                 r.ldr_ul, r.ldr_ur, r.ldr_bl, r.ldr_br, r.servo_h, r.servo_v,
+                modoManual ? "MANUAL" : "AUTO",
                 r.voltage_V, r.current_mA, r.power_mW, picoPotencia_mW,
                 situacaoPainel(r), (unsigned)uxQueueMessagesWaiting(fila));
 
@@ -356,6 +398,79 @@ void tarefaEnvio(void*) {
 }
 
 // ==========================================================================
+//  Controle manual (roda na tarefa do núcleo 0)
+// ==========================================================================
+// Lê o número que vem depois de "chave": na resposta JSON. Retorna false se não achar (ou se for null).
+bool lerInteiro(const String& corpo, const char* chave, int& valor) {
+  int i = corpo.indexOf(chave);
+  if (i < 0) return false;
+  i = corpo.indexOf(':', i);
+  if (i < 0) return false;
+  i++;
+  while (i < (int)corpo.length() && corpo[i] == ' ') i++;
+  if (i >= (int)corpo.length() || !(isDigit(corpo[i]) || corpo[i] == '-')) return false;
+  valor = corpo.substring(i).toInt();
+  return true;
+}
+
+// Resposta do servidor: {"mode":"manual","servo_h":90,"servo_v":120}  ou  {"mode":"auto",...}
+void aplicarControle(const String& corpo) {
+  bool manual = corpo.indexOf("\"manual\"") >= 0;
+  int h, v;
+  if (manual && lerInteiro(corpo, "\"servo_h\"", h) && lerInteiro(corpo, "\"servo_v\"", v)) {
+    alvoHori = h;
+    alvoVert = v;
+    if (!modoManual) {
+      modoManual = true;  // só depois de definir o alvo
+      Serial.printf("[Controle] Modo MANUAL (alvo H:%d V:%d)\n", h, v);
+    }
+  } else if (!manual && modoManual) {
+    modoManual = false;
+    Serial.println("[Controle] Modo AUTOMATICO");
+  }
+}
+
+void tarefaControle(void*) {
+  // Cliente e HTTPClient vivem a tarefa toda: com setReuse(true) a conexão fica aberta entre
+  // as consultas (keep-alive), então cada consulta é rápida e não refaz o handshake HTTPS.
+  static WiFiClient clienteHttp;
+  static WiFiClientSecure clienteHttps;
+  HTTPClient http;
+  http.setReuse(true);
+  const bool https = urlControle.startsWith("https");
+  if (https) clienteHttps.setInsecure();
+
+  unsigned long ultimoContato = millis();
+
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(CONTROL_POLL_MS));
+
+    // Segurança: sem servidor por muito tempo no manual, o tracker volta a seguir a luz
+    if (modoManual && millis() - ultimoContato > CONTROL_TIMEOUT_MS) {
+      modoManual = false;
+      Serial.println("[Controle] Sem contato com o servidor: voltando ao modo AUTOMATICO");
+    }
+
+    if (WiFi.status() != WL_CONNECTED) continue;
+
+    bool ok = https ? http.begin(clienteHttps, urlControle) : http.begin(clienteHttp, urlControle);
+    if (!ok) continue;
+    http.setTimeout(5000);
+    if (API_KEY[0] != '\0') http.addHeader("X-API-Key", API_KEY);
+
+    int codigo = http.GET();
+    if (codigo == 200) {
+      aplicarControle(http.getString());
+      ultimoContato = millis();
+    } else if (codigo == 404) {
+      // servidor antigo, sem a rota de controle: não insiste tão rápido
+      vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+    http.end();  // com reuse, mantém a conexão aberta para a próxima consulta
+  }
+}
+
+// ==========================================================================
 //  Serial
 // ==========================================================================
 void verificarSerial() {
@@ -413,7 +528,15 @@ void setup() {
   fila = xQueueCreate(FILA_TAMANHO, sizeof(Leitura));
   xTaskCreatePinnedToCore(tarefaEnvio, "envio", 12288, nullptr, 1, nullptr, 0);
 
+  // ---- Controle manual: mesma base do SERVER_URL ----
+  urlControle = SERVER_URL;
+  int fim = urlControle.indexOf("/api/readings");
+  if (fim >= 0) urlControle.remove(fim);
+  urlControle += "/api/device/control";
+  xTaskCreatePinnedToCore(tarefaControle, "controle", 12288, nullptr, 1, nullptr, 0);
+
   Serial.printf("Enviando para %s a cada %lu ms.\n", SERVER_URL, SEND_INTERVAL_MS);
+  Serial.printf("Modo AUTOMATICO. Controle manual consultado em %s\n", urlControle.c_str());
   Serial.println("Envie 'r' no monitor serial para zerar o pico de potência.");
 
   delay(2500);  // tempo para os servos chegarem à posição inicial
