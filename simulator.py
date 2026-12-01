@@ -1,5 +1,7 @@
 """
 Simulador do ESP32: envia leituras fictícias para o servidor via HTTP POST.
+Também consulta o controle (GET /api/device/control) como o firmware: no modo manual os servos
+simulados vão para a posição dos sliders do dashboard; no automático, seguem o "sol".
 
 Uso:
     python simulator.py                         # http://localhost:8000, a cada 1 s
@@ -14,13 +16,16 @@ import urllib.request
 from datetime import datetime, timezone
 
 
-def make_reading(t: float) -> dict:
+def make_reading(t: float, manual: dict | None = None) -> dict:
     # Sol "andando" lentamente; o tracker segue com algum atraso
     # Faixas iguais às do firmware: horizontal 5-175°, vertical 30-150°
     sun_h = 90 + 60 * math.sin(t / 60)
     sun_v = 90 + 40 * math.sin(t / 90)
-    servo_h = round(sun_h + random.uniform(-4, 4))
-    servo_v = round(sun_v + random.uniform(-3, 3))
+    if manual:
+        servo_h, servo_v = manual["servo_h"], manual["servo_v"]
+    else:
+        servo_h = round(sun_h + random.uniform(-4, 4))
+        servo_v = round(sun_v + random.uniform(-3, 3))
 
     err_h = sun_h - servo_h  # >0: sol mais à direita
     err_v = sun_v - servo_v  # >0: sol mais acima
@@ -58,9 +63,19 @@ def main():
     headers = {"Content-Type": "application/json"}
     if args.api_key:
         headers["X-API-Key"] = args.api_key
+    control_url = args.url.rstrip("/") + "/api/device/control"
     t0 = time.time()
     while True:
-        body = json.dumps(make_reading(time.time() - t0)).encode()
+        manual = None
+        try:
+            ctl_req = urllib.request.Request(control_url, headers={"X-API-Key": args.api_key or ""})
+            with urllib.request.urlopen(ctl_req, timeout=5) as resp:
+                ctl = json.load(resp)
+            if ctl.get("mode") == "manual" and ctl.get("servo_h") is not None:
+                manual = ctl
+        except Exception as e:
+            print("Erro ao consultar o controle:", e)
+        body = json.dumps(make_reading(time.time() - t0, manual)).encode()
         req = urllib.request.Request(endpoint, data=body, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
