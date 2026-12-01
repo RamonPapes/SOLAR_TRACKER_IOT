@@ -10,6 +10,9 @@ vê-las no dashboard, em dois cenários:
 
 Os dois cenários usam **o mesmo firmware**. Só mudam três linhas de configuração.
 
+O dashboard também permite **controlar os servos manualmente** (com senha) e voltar para o modo automático —
+veja a [seção 6](#6-controle-manual-dos-servos).
+
 ```
                           Wi-Fi
   ┌──────────────┐   HTTP POST a cada 2 s   ┌────────────────────┐       ┌─────────────────┐
@@ -30,7 +33,8 @@ Os dois cenários usam **o mesmo firmware**. Só mudam três linhas de configura
 3. [Parte A — Servidor local](#parte-a--servidor-local)
 4. [Parte B — Servidor no Render](#parte-b--servidor-no-render)
 5. [Como saber se está funcionando](#5-como-saber-se-está-funcionando)
-6. [Solução de problemas](#6-solução-de-problemas)
+6. [Controle manual dos servos](#6-controle-manual-dos-servos)
+7. [Solução de problemas](#7-solução-de-problemas)
 
 ---
 
@@ -121,8 +125,13 @@ No terminal, na raiz do repositório (a pasta que tem o `app.py`):
 python -m venv .venv
 source .venv/bin/activate          # Windows (PowerShell): .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+cp .env.example .env               # Windows: copy .env.example .env
 uvicorn app:app --host 0.0.0.0 --port 8000 --reload
 ```
+
+Abra o arquivo `.env` e defina a senha do controle manual dos servos, por exemplo
+`CONTROL_PASSWORD=minha-senha`. (Sem ela, o dashboard funciona, mas o controle manual fica desativado.)
+O `.env` fica só no seu computador: ele não vai para o GitHub nem para o Render.
 
 > O `--host 0.0.0.0` é **obrigatório**. Sem ele o servidor só aceita conexões do próprio computador e o ESP32
 > não consegue enviar nada.
@@ -178,7 +187,7 @@ http://192.168.0.15:8000          ← troque pelo IP do passo A.2
 ```
 
 Se o dashboard abrir no celular, o ESP32 também vai conseguir chegar ao servidor. Se não abrir, resolva isso
-antes de continuar (veja [Solução de problemas](#6-solução-de-problemas)) — o problema é de rede, não do firmware.
+antes de continuar (veja [Solução de problemas](#7-solução-de-problemas)) — o problema é de rede, não do firmware.
 
 Opcional: teste o envio de uma leitura falsa a partir do computador:
 
@@ -251,10 +260,15 @@ O `.gitignore` já impede que o `db.sqlite` local e o `.venv` subam.
 1. Em https://dashboard.render.com: **New → Blueprint**.
 2. Conecte sua conta do GitHub e escolha o repositório `SOLAR_TRACKER_IOT`.
 3. O Render lê o `render.yaml` e mostra o que vai criar: o banco **`solar-tracker-db`** e o serviço
-   **`solar-tracker-backend`**. Ele pede só uma variável:
+   **`solar-tracker-backend`**. Ele pede duas variáveis:
    - **`API_KEY`**: invente uma senha (ex.: `solar-cimatec-8f3k2`). O ESP32 vai usar a mesma.
+   - **`CONTROL_PASSWORD`**: a senha que vocês vão digitar no dashboard para controlar os servos.
+     Use uma diferente da `API_KEY`.
 
    (O `DATABASE_URL` não aparece porque é preenchido sozinho com a URL do banco.)
+
+   > Se o Blueprint já tinha sido criado antes, o Render não pergunta pela `CONTROL_PASSWORD`: adicione-a em
+   > *solar-tracker-backend → Environment → Add Environment Variable* e salve (o serviço reinicia sozinho).
 4. Clique em **Apply** e aguarde o deploy (alguns minutos na primeira vez — o banco é criado antes do serviço).
 
 **Opção 2 — Manual (sem Blueprint):**
@@ -266,7 +280,8 @@ O `.gitignore` já impede que o `db.sqlite` local e o `.venv` subam.
    - **Region:** Virginia (US East)
    - **Root Directory:** deixe **vazio** (o `Dockerfile` está na raiz)
    - **Instance Type:** Free
-3. Em **Environment Variables**, adicione `DATABASE_URL` (a *Internal Database URL* do passo 1) e `API_KEY`.
+3. Em **Environment Variables**, adicione `DATABASE_URL` (a *Internal Database URL* do passo 1), `API_KEY` e
+   `CONTROL_PASSWORD`.
 4. Em **Advanced → Health Check Path**, coloque `/health`.
 5. **Create Web Service**.
 
@@ -331,17 +346,18 @@ Procurando dispositivos no barramento I2C...
 INA219 pronto.
 Conectando ao Wi-Fi "NomeDaSuaRede" em segundo plano...
 Enviando para http://192.168.0.15:8000/api/readings a cada 2000 ms.
+Modo AUTOMATICO. Controle manual consultado em http://192.168.0.15:8000/api/device/control
 Envie 'r' no monitor serial para zerar o pico de potência.
 [WiFi] Conectado. IP: 192.168.0.42
-LDR UL:2120 UR:2150 BL:2010 BR:1985 | Servo H: 92 V: 90 | Painel:  5.42 V |  180.5 mA |  975.3 mW | pico  975.3 mW | Painel gerando e carregando | fila 0
-LDR UL:2131 UR:2144 BL:2005 BR:1990 | Servo H: 92 V: 90 | Painel:  5.43 V |  181.2 mA |  983.9 mW | pico  983.9 mW | Painel gerando e carregando | fila 0
+LDR UL:2120 UR:2150 BL:2010 BR:1985 | Servo H: 92 V: 90 AUTO | Painel:  5.42 V |  180.5 mA |  975.3 mW | pico  975.3 mW | Painel gerando e carregando | fila 0
+LDR UL:2131 UR:2144 BL:2005 BR:1990 | Servo H: 92 V: 90 AUTO | Painel:  5.43 V |  181.2 mA |  983.9 mW | pico  983.9 mW | Painel gerando e carregando | fila 0
 ```
 
 O número mais importante é o **`fila`** no fim da linha:
 
 - **`fila 0`** (ou 1 de vez em quando): tudo certo, as leituras estão chegando ao servidor.
 - **`fila` subindo** (2, 3, 4…): o ESP32 não está conseguindo enviar. Procure as linhas `[HTTP] ...`
-  e veja a [seção 6](#6-solução-de-problemas).
+  e veja a [seção 7](#7-solução-de-problemas).
 
 ### No servidor
 
@@ -359,10 +375,34 @@ Abra `http://<IP>:8000` (local) ou `https://<sua-url>` (Render):
 - O indicador no canto superior direito mostra **"Ao vivo"** (bolinha verde).
 - "Última leitura" se atualiza a cada ~2 s, e os gráficos andam sozinhos.
 - Abaixo do título aparece a situação do painel (ex.: *Painel: gerando e carregando*).
+- No cartão **Controle dos servos** aparece **"ESP32 recebendo comandos"**.
 
 ---
 
-## 6. Solução de problemas
+## 6. Controle manual dos servos
+
+O ESP32 liga sempre no modo **automático** (segue a luz pelos LDRs). Pelo dashboard dá para assumir o controle:
+
+1. No cartão **Controle dos servos**, digite a senha (`CONTROL_PASSWORD` do `.env` ou do Render) e clique em
+   **Liberar controle**.
+2. Clique em **Manual**. Os sliders começam na posição atual dos servos.
+3. Arraste **Horizontal** (5–175°) e **Vertical** (30–150°). Os servos acompanham em menos de 1 s, com
+   movimento suave. Ao lado de cada slider, "atual" mostra a posição que o ESP32 informou na última leitura.
+4. Clique em **Automático** para o tracker voltar a seguir a luz a partir de onde está.
+5. **Bloquear controle** esquece a senha naquela aba (ela também some ao fechar a aba).
+
+O que mais é bom saber:
+
+- Qualquer pessoa com o link **vê** o modo atual; só quem tem a senha **muda**.
+- No Serial Monitor, cada linha mostra `AUTO` ou `MANUAL`, e as trocas aparecem como `[Controle] Modo MANUAL ...`.
+- **Segurança:** se o ESP32 ficar 30 s sem falar com o servidor no modo manual (Wi-Fi caiu, servidor fora do
+  ar), ele volta sozinho para o automático.
+- Se o servidor reiniciar (novo deploy ou o Render "acordando"), o modo volta para o automático.
+- Dá para testar sem o hardware: o `simulator.py` também obedece ao modo manual.
+
+---
+
+## 7. Solução de problemas
 
 ### Mensagens do Serial Monitor
 
@@ -377,6 +417,7 @@ Abra `http://<IP>:8000` (local) ou `https://<sua-url>` (Render):
 | `[HTTP] 422: {...}` | Dado fora da faixa aceita | O texto da resposta diz qual campo; geralmente indica LDR/servo mal lido |
 | `INA219 não respondeu em 0x40` / `Nada encontrado` | Fiação do I2C | Confira SDA→GPIO 3, SCL→GPIO 8, VCC→3V3, GND comum. O rastreador e o envio continuam funcionando, só sem tensão/corrente |
 | `Painel: ... Corrente negativa: VIN+ e VIN- estao trocados` | Fios do INA219 invertidos | Inverta VIN+ e VIN- |
+| `[Controle] Sem contato com o servidor: voltando ao modo AUTOMATICO` | O ESP32 ficou 30 s sem conseguir consultar o servidor | Veja o Wi-Fi e se o servidor está no ar; depois escolha Manual de novo no dashboard |
 | Serial Monitor em branco ou com caracteres estranhos | Velocidade ou porta errada | Use 115200 baud e o conector "COM"/"UART" (veja 2.3) |
 
 ### Servidor local: o ESP32 não alcança o computador
@@ -401,6 +442,9 @@ também não abre o dashboard:
 | Blueprint falha ao criar o banco | Já existe um banco gratuito na conta (o limite é 1). Apague o antigo ou use-o pela opção manual |
 | `/health` mostra `"database":"sqlite"` | Falta a variável `DATABASE_URL` no serviço. Adicione em *Environment* |
 | Dashboard abre mas fica "Desconectado — reconectando…" | Recarregue a página. Se persistir, confira os Logs; o WebSocket usa a mesma URL do site |
+| Cartão de controle diz "Controle manual desativado no servidor" | Falta `CONTROL_PASSWORD` (no `.env` local ou em *Environment* no Render). Depois de adicionar, reinicie o servidor |
+| "Senha incorreta" com a senha certa | Espaços sobrando ou outra senha no Render. Confira o valor em *Environment* (no Render vale a de lá, não a do `.env`) |
+| Cartão diz "ESP32 ainda não consultou o controle" ou "sem contato" | Firmware antigo gravado (grave a versão nova), ESP32 sem Wi-Fi, ou `API_KEY` diferente (veja `[HTTP] 401` no Serial) |
 | Os dados sumiram depois de um deploy | O serviço está usando SQLite (veja a linha acima). Com o banco configurado, os dados não somem |
 
 ### Testar o servidor sem o ESP32

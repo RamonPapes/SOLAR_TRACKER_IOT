@@ -5,9 +5,11 @@ Backend em **FastAPI** com banco **SQLite** (local) ou **PostgreSQL** (Render) e
 Baseado no projeto `Mqtt_Server_GPS_Location`, trocando MQTT por **HTTP** e Socket.IO por **WebSocket nativo**.
 
 ```
-ESP32-S3 ──HTTP POST /api/readings──▶ FastAPI ──▶ SQLite (local) / PostgreSQL (Render)
-                                        │
-                                        └──WebSocket /ws──▶ Dashboard (navegador)
+ESP32-S3 ──HTTP POST /api/readings──────▶ FastAPI ──▶ SQLite (local) / PostgreSQL (Render)
+         ◀─GET /api/device/control (0,4 s)─┤
+                                           └──WebSocket /ws──▶ Dashboard (navegador)
+                                                                 │ sliders + senha
+                                              POST /api/control ◀┘
 ```
 
 > 📘 **Passo a passo para ligar o ESP32 ao servidor (local e Render): [TUTORIAL.md](TUTORIAL.md)**
@@ -20,7 +22,8 @@ ESP32-S3 ──HTTP POST /api/readings──▶ FastAPI ──▶ SQLite (local)
 | `app.py` | API FastAPI, banco (SQLite ou PostgreSQL) e WebSocket |
 | `templates/index.html` | Dashboard (Chart.js) |
 | `esp32/solar_tracker/solar_tracker.ino` | Firmware completo: rastreamento + INA219 + envio HTTP |
-| `simulator.py` | Simula o ESP32 enviando leituras fictícias |
+| `simulator.py` | Simula o ESP32 enviando leituras fictícias (e obedece ao modo manual) |
+| `.env.example` | Modelo do `.env` (senha do controle manual etc.) |
 | `Dockerfile`, `render.yaml` | Deploy no Render |
 
 ## Executar o servidor localmente
@@ -28,6 +31,7 @@ ESP32-S3 ──HTTP POST /api/readings──▶ FastAPI ──▶ SQLite (local)
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env          # e preencha CONTROL_PASSWORD (senha do controle manual)
 uvicorn app:app --host 0.0.0.0 --port 8000 --reload
 ```
 
@@ -47,11 +51,15 @@ python simulator.py --url http://localhost:8000 --interval 1
 
 ### Variáveis de ambiente
 
+Localmente podem ficar num arquivo `.env` na raiz (veja `.env.example`); ele não vai para o GitHub.
+No Render, cadastre-as em *Environment* do serviço.
+
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `DATABASE_URL` | *(vazia)* | URL do PostgreSQL. Se definida, usa Postgres; se vazia, usa SQLite |
 | `DATABASE` | `./db.sqlite` | Caminho do banco SQLite (só quando não há `DATABASE_URL`) |
-| `API_KEY` | *(vazia)* | Se definida, o `POST /api/readings` exige o cabeçalho `X-API-Key` com esse valor |
+| `API_KEY` | *(vazia)* | Se definida, o ESP32 precisa mandar o cabeçalho `X-API-Key` com esse valor (leituras e controle) |
+| `CONTROL_PASSWORD` | *(vazia)* | Senha do controle manual dos servos no dashboard. Vazia = controle manual desativado |
 | `PORT` | `8000` | Porta HTTP (o Render define sozinho) |
 
 ## Firmware do ESP32-S3
@@ -81,6 +89,10 @@ O que o firmware faz:
 - **Envio:** a cada 2 s coloca uma leitura (médias da janela) numa fila. Uma tarefa separada no núcleo 0
   faz o POST, então rede lenta ou servidor fora do ar **não travam os servos**. Sem conexão, até 150 leituras
   (5 min) ficam guardadas e são enviadas depois com o horário real (NTP, UTC).
+- **Controle manual:** começa sempre no **automático**. Uma tarefa consulta `GET /api/device/control` a cada
+  0,4 s (conexão HTTPS reaproveitada). No **manual**, os servos vão até a posição dos sliders do dashboard,
+  1° a cada 10 ms (movimento suave); os LDRs continuam sendo lidos e enviados. Se ficar 30 s sem falar com o
+  servidor no manual, volta sozinho para o automático.
 - **Monitor serial (115200):** imprime LDRs, servos, tensão, corrente, potência, pico e a situação do painel.
   Envie `r` para zerar o pico.
 
@@ -121,14 +133,44 @@ Payloads inválidos retornam **422** com o detalhe do campo; chave errada retorn
 | `GET` | `/api/readings?limit=100&since=<ISO>` | Lista leituras (mais antiga → mais recente) |
 | `GET` | `/api/readings/latest` | Última leitura |
 | `GET` | `/api/stats` | Contagem, máximos e médias |
+| `GET` | `/api/control` | Modo atual (`auto`/`manual`), posição comandada e se o ESP32 está consultando |
+| `POST` | `/api/control/login` | Confere a senha do controle (cabeçalho `X-Control-Password`) |
+| `POST` | `/api/control` | Muda o modo/posição: `{"mode":"manual","servo_h":90,"servo_v":120}` ou `{"mode":"auto"}`. Exige `X-Control-Password` |
+| `GET` | `/api/device/control` | Consultado pelo ESP32 (exige `X-API-Key` se configurada) |
 | `GET` | `/health` | Verifica servidor e banco (usado pelo Render) |
-| `WS` | `/ws` | Evento `{"event": "nova_leitura", "data": {...}}` a cada POST |
+| `WS` | `/ws` | Eventos `nova_leitura` (a cada POST) e `controle` (a cada mudança de modo/posição) |
 | `GET` | `/` | Dashboard |
 
 ```bash
 curl -X POST http://localhost:8000/api/readings \
   -H "Content-Type: application/json" \
   -d '{"ldr_bl":2010,"ldr_br":1985,"ldr_ur":2150,"ldr_ul":2120,"servo_h":92,"servo_v":90,"current":180.5,"voltage":5.42}'
+```
+
+## Controle manual dos servos
+
+No dashboard, o cartão **Controle dos servos** mostra o modo atual para todo mundo. Para mudar:
+
+1. Digite a senha (`CONTROL_PASSWORD`) e clique em **Liberar controle**. A senha fica guardada só naquela aba.
+2. **Manual**: os sliders *Horizontal* (5–175°) e *Vertical* (30–150°) passam a mover os servos.
+   Ao entrar no manual, os sliders começam na posição atual, então os servos não dão salto.
+3. **Automático**: o tracker volta a seguir a luz a partir de onde está.
+
+Detalhes:
+
+- Todos os dashboards abertos veem a mudança na hora (WebSocket), mas só quem tem a senha consegue mudar.
+- O modo fica **em memória** no servidor: se ele reiniciar (deploy, plano gratuito "dormindo"), volta para o
+  automático.
+- Senha errada leva 1 s para responder (dificulta tentativas). Sem `CONTROL_PASSWORD` no servidor, o controle
+  manual fica desativado e o dashboard avisa.
+- "ESP32 recebendo comandos" indica que o firmware consultou o servidor nos últimos 5 s.
+
+```bash
+# Exemplo pela linha de comando
+curl -X POST http://localhost:8000/api/control -H "Content-Type: application/json" \
+  -H "X-Control-Password: SUA_SENHA" -d '{"mode":"manual","servo_h":120,"servo_v":60}'
+curl -X POST http://localhost:8000/api/control -H "Content-Type: application/json" \
+  -H "X-Control-Password: SUA_SENHA" -d '{"mode":"auto"}'
 ```
 
 ## Banco de dados
@@ -169,8 +211,12 @@ O `render.yaml` cria **o banco e o servidor juntos**, no mesmo painel do Render,
 1. O código precisa estar no GitHub, com o `render.yaml` na raiz (já está).
 2. No Render: *New → Blueprint* → selecione o repositório (ele lê o `render.yaml`).
 3. O Render mostra o que vai criar — o banco `solar-tracker-db` e o serviço `solar-tracker-backend` — e pede
-   só uma variável:
-   - `API_KEY`: uma senha qualquer (use a mesma no `API_KEY` do firmware).
+   duas variáveis:
+   - `API_KEY`: uma senha qualquer (use a mesma no `API_KEY` do firmware);
+   - `CONTROL_PASSWORD`: a senha do controle manual no dashboard.
+
+   Se o Blueprint já tinha sido criado antes desta variável existir, adicione `CONTROL_PASSWORD` à mão em
+   *serviço → Environment* (o `.env` local **não** vai para o Render).
 4. Após o deploy, `https://<seu-app>.onrender.com/health` deve responder `{"status":"ok","database":"postgresql"}`.
 
 No firmware use `SERVER_URL = "https://<seu-app>.onrender.com/api/readings"`.
