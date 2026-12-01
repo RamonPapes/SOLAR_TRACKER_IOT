@@ -1,7 +1,8 @@
 # Blueprint do Render: cria o banco PostgreSQL e o servidor juntos, no mesmo painel.
 #
 # O DATABASE_URL é preenchido sozinho com a URL interna do banco (fromDatabase).
-# Só o API_KEY é pedido na criação do Blueprint (sync: false).
+# API_KEY e CONTROL_PASSWORD são pedidos na criação do Blueprint (sync: false).
+# Se o Blueprint já tinha sido criado antes, cadastre o CONTROL_PASSWORD à mão em: serviço -> Environment.
 #
 # ATENÇÃO - Render Postgres no plano FREE:
 #   - expira 30 dias depois de criado; após mais 14 dias de carência o Render APAGA o banco;
@@ -34,3 +35,5 @@ services:
           property: connectionString   # URL interna (postgresql://...), o app.py já aceita
       - key: API_KEY
         sync: false           # o Render pede o valor ao criar o Blueprint; use a mesma no firmware
+      - key: CONTROL_PASSWORD
+        sync: false           # senha do controle manual dos servos no dashboard (o .env não vai para o Render)

@@ -8,19 +8,31 @@ Banco de dados:
     - DATABASE_URL definida (ex.: Render/Neon)  -> PostgreSQL (persistente)
     - DATABASE_URL vazia (uso local)            -> SQLite em ./db.sqlite
 
-Variáveis de ambiente:
-    DATABASE_URL  URL do PostgreSQL (postgres://usuario:senha@host:5432/banco)
-    DATABASE      caminho do arquivo SQLite quando não há DATABASE_URL (padrão: ./db.sqlite)
-    API_KEY       se definida, o POST exige o cabeçalho "X-API-Key" com esse valor
-    PORT          porta HTTP (padrão: 8000)
+Controle manual dos servos:
+    O ESP32 começa sempre no modo automático (segue a luz pelos LDRs). Pelo dashboard, com a senha
+    CONTROL_PASSWORD, é possível passar para o modo manual e mover os servos por sliders, e voltar ao
+    automático. O ESP32 consulta GET /api/device/control a cada ~0,4 s para saber o modo e a posição.
+    O estado fica só em memória: se o servidor reiniciar, volta para o automático.
+
+Variáveis de ambiente (também lidas de um arquivo .env na pasta do app, se existir):
+    DATABASE_URL      URL do PostgreSQL (postgres://usuario:senha@host:5432/banco)
+    DATABASE          caminho do arquivo SQLite quando não há DATABASE_URL (padrão: ./db.sqlite)
+    API_KEY           se definida, o ESP32 precisa mandar o cabeçalho "X-API-Key" com esse valor
+    CONTROL_PASSWORD  senha do controle manual no dashboard. Se vazia, o controle manual fica desativado
+    PORT              porta HTTP (padrão: 8000)
 """
 
+import asyncio
+import logging
 import os
+import secrets
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,7 +42,14 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
 
 BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")  # não sobrescreve variáveis já definidas (ex.: as do Render)
+
 API_KEY = os.getenv("API_KEY") or None
+CONTROL_PASSWORD = os.getenv("CONTROL_PASSWORD") or None
+
+# Limites dos servos - os mesmos do firmware (servohoriLimit*/servovertLimit*)
+SERVO_H_MIN, SERVO_H_MAX = 5, 175
+SERVO_V_MIN, SERVO_V_MAX = 30, 150
 
 COLUMNS = (
     "id", "timestamp",
@@ -197,9 +216,57 @@ class ReadingIn(BaseModel):
     }
 
 
+class ControlIn(BaseModel):
+    mode: Literal["auto", "manual"]
+    servo_h: Optional[int] = Field(None, ge=SERVO_H_MIN, le=SERVO_H_MAX, description="Graus (só no modo manual)")
+    servo_v: Optional[int] = Field(None, ge=SERVO_V_MIN, le=SERVO_V_MAX, description="Graus (só no modo manual)")
+
+    model_config = {"json_schema_extra": {"example": {"mode": "manual", "servo_h": 90, "servo_v": 90}}}
+
+
 def check_api_key(x_api_key: Optional[str] = Header(None)):
     if API_KEY and x_api_key != API_KEY:
         raise HTTPException(status_code=401, detail="X-API-Key inválida ou ausente")
+
+
+async def check_control_password(x_control_password: Optional[str] = Header(None)):
+    if not CONTROL_PASSWORD:
+        raise HTTPException(status_code=503, detail="Controle manual desativado: defina CONTROL_PASSWORD no servidor")
+    if not x_control_password or not secrets.compare_digest(x_control_password, CONTROL_PASSWORD):
+        await asyncio.sleep(1)  # atrasa tentativas de adivinhar a senha
+        raise HTTPException(status_code=401, detail="Senha do controle inválida")
+
+
+# ---------------------------------------------------------------------------
+# Estado do controle dos servos (em memória)
+# ---------------------------------------------------------------------------
+
+DEVICE_ONLINE_S = 5  # o ESP32 é considerado "conectado ao controle" se consultou nos últimos 5 s
+
+control = {"mode": "auto", "servo_h": None, "servo_v": None, "updated_at": None}
+device_last_seen: Optional[float] = None  # time.monotonic() da última consulta do ESP32
+
+
+def control_state() -> dict:
+    """Estado completo, para o dashboard."""
+    seen_ago = None if device_last_seen is None else round(time.monotonic() - device_last_seen, 1)
+    return {
+        **control,
+        "enabled": CONTROL_PASSWORD is not None,
+        "device_online": seen_ago is not None and seen_ago <= DEVICE_ONLINE_S,
+        "device_seen_ago_s": seen_ago,
+        "limits": {"servo_h": [SERVO_H_MIN, SERVO_H_MAX], "servo_v": [SERVO_V_MIN, SERVO_V_MAX]},
+    }
+
+
+class SkipDevicePolling(logging.Filter):
+    """Não polui o log com a consulta do ESP32 (várias por segundo)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/api/device/control" not in record.getMessage()
+
+
+logging.getLogger("uvicorn.access").addFilter(SkipDevicePolling())
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +354,45 @@ def stats():
             "power_max", "power_avg", "first", "last")
     data = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in zip(keys, row)}
     return {"status": 1, "data": data}
+
+
+@app.get("/api/control")
+def get_control():
+    """Modo atual (auto/manual), posição comandada e se o ESP32 está consultando. Usado pelo dashboard."""
+    return {"status": 1, "data": control_state()}
+
+
+@app.post("/api/control/login", dependencies=[Depends(check_control_password)])
+def control_login():
+    """Só confere a senha (o dashboard chama antes de liberar os controles)."""
+    return {"status": 1}
+
+
+@app.post("/api/control", dependencies=[Depends(check_control_password)])
+async def set_control(cmd: ControlIn):
+    """Muda o modo e/ou a posição dos servos. Exige o cabeçalho X-Control-Password."""
+    if cmd.mode == "manual":
+        servo_h = cmd.servo_h if cmd.servo_h is not None else control["servo_h"]
+        servo_v = cmd.servo_v if cmd.servo_v is not None else control["servo_v"]
+        if servo_h is None or servo_v is None:
+            raise HTTPException(status_code=422, detail="No modo manual informe servo_h e servo_v")
+        control.update(servo_h=servo_h, servo_v=servo_v)
+    previous_mode = control["mode"]
+    control["mode"] = cmd.mode
+    control["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if previous_mode != cmd.mode:
+        print(f"🎛️  Modo dos servos: {cmd.mode}")
+    state = control_state()
+    await manager.broadcast({"event": "controle", "data": state})
+    return {"status": 1, "data": state}
+
+
+@app.get("/api/device/control", dependencies=[Depends(check_api_key)])
+def device_control():
+    """Consultado pelo ESP32 a cada ~0,4 s. Resposta curta, fácil de interpretar no firmware."""
+    global device_last_seen
+    device_last_seen = time.monotonic()
+    return {"mode": control["mode"], "servo_h": control["servo_h"], "servo_v": control["servo_v"]}
 
 
 @app.get("/health", include_in_schema=False)
