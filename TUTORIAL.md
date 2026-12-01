@@ -82,10 +82,13 @@ Faça isto uma vez só, vale para as duas partes.
 
 *Tools → Manage Libraries* e instale:
 
-- **ESP32Servo** (Kevin Harrington / madhephaestus)
 - **Adafruit INA219** — quando perguntar, clique em *Install all* para levar junto a **Adafruit BusIO**
 
-`WiFi`, `HTTPClient` e `WiFiClientSecure` já vêm com o pacote do ESP32.
+`WiFi`, `HTTPClient`, `WiFiClientSecure` e o PWM dos servos (LEDC) já vêm com o pacote do ESP32.
+
+> O firmware **não usa a biblioteca ESP32Servo**: na versão 3.2.1, no ESP32-S3, ela trava dentro do
+> `attach()` quando o sketch também usa a Adafruit_INA219 (lê memória fora de um vetor). Os servos são
+> controlados direto pelo LEDC do core. Se ela estiver instalada, não tem problema — só não é usada.
 
 ### 2.3 Abrir o firmware e escolher a placa
 

@@ -66,7 +66,8 @@ No Render, cadastre-as em *Environment* do serviço.
 
 Arquivo: `esp32/solar_tracker/solar_tracker.ino` — une o código do rastreador e o teste do INA219.
 
-1. Instale pelo Gerenciador de Bibliotecas: **ESP32Servo** e **Adafruit INA219** (traz junto a Adafruit BusIO).
+1. Instale pelo Gerenciador de Bibliotecas: **Adafruit INA219** (traz junto a Adafruit BusIO). Os servos usam o
+   LEDC do próprio core — a biblioteca ESP32Servo 3.2.1 trava no `attach()` do ESP32-S3 junto com a INA219.
 2. Placa: **ESP32S3 Dev Module** (core "esp32" da Espressif).
 3. Ajuste no topo do arquivo: `WIFI_SSID`, `WIFI_PASS`, `SERVER_URL` e, se usar, `API_KEY`.
 
