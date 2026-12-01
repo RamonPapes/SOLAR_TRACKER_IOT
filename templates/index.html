@@ -128,6 +128,46 @@
         th:first-child, td:first-child { text-align: left; }
         th { color: var(--text-2); font-weight: 500; position: sticky; top: 0; background: var(--surface); }
         .table-wrap { max-height: 360px; overflow: auto; }
+
+        /* ---------- Controle dos servos ---------- */
+        .ctl-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 14px; }
+        .ctl-head h2 { margin: 0; }
+        .badge {
+            font-size: .75rem; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+            border: 1px solid currentColor; color: var(--good);
+        }
+        .badge.manual { color: var(--s2); }
+        .ctl-body { display: grid; gap: 16px; grid-template-columns: auto 1fr; align-items: center; }
+        @media (max-width: 800px) { .ctl-body { grid-template-columns: 1fr; } }
+
+        button, input[type="password"] {
+            font: inherit; font-size: .9rem; padding: 7px 14px; border-radius: 8px;
+            border: 1px solid var(--border); background: var(--surface); color: var(--text);
+        }
+        button { cursor: pointer; }
+        button:hover:not(:disabled) { border-color: var(--text-2); }
+        button:disabled { opacity: .5; cursor: default; }
+        button.primary { background: var(--s1); border-color: var(--s1); color: #fff; }
+        button.link { border: none; background: none; padding: 4px; color: var(--text-2); text-decoration: underline; }
+        input[type="password"] { min-width: 220px; }
+
+        .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+        .seg button { border: none; border-radius: 0; padding: 8px 18px; }
+        .seg button + button { border-left: 1px solid var(--border); }
+        .seg button.active { background: var(--s1); color: #fff; font-weight: 600; }
+
+        .sliders { display: grid; gap: 12px; }
+        .slider { display: grid; grid-template-columns: 90px 1fr 64px 92px; gap: 12px; align-items: center; font-size: .85rem; }
+        @media (max-width: 600px) { .slider { grid-template-columns: 80px 1fr 52px; } .slider .real { display: none; } }
+        .slider output { font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+        .slider .real { color: var(--text-2); font-variant-numeric: tabular-nums; }
+        input[type="range"] { width: 100%; accent-color: var(--s2); }
+        input[type="range"]:disabled { opacity: .45; }
+
+        #ctl-login { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        .ctl-msg { font-size: .85rem; color: var(--critical); min-height: 1.2em; margin-top: 8px; }
+        .ctl-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
+        [hidden] { display: none !important; }
     </style>
 </head>
 
@@ -157,6 +197,52 @@
             <div class="card kpi"><div class="label">Potência</div><div class="value"><span id="k-power">—</span><span class="unit">mW</span></div></div>
             <div class="card kpi"><div class="label">Servo horizontal</div><div class="value"><span id="k-servo_h">—</span><span class="unit">°</span></div></div>
             <div class="card kpi"><div class="label">Servo vertical</div><div class="value"><span id="k-servo_v">—</span><span class="unit">°</span></div></div>
+        </section>
+
+        <section class="card" id="control-card">
+            <div class="ctl-head">
+                <h2>Controle dos servos</h2>
+                <span class="badge" id="ctl-mode">Automático</span>
+                <span class="muted" id="ctl-device"></span>
+            </div>
+
+            <div id="ctl-disabled" class="muted" hidden>
+                Controle manual desativado no servidor (defina a variável <code>CONTROL_PASSWORD</code>).
+            </div>
+
+            <form id="ctl-login" hidden>
+                <input type="password" id="ctl-pass" placeholder="Senha do controle" autocomplete="current-password" required>
+                <button type="submit" class="primary">Liberar controle</button>
+                <span class="muted">Sem a senha o tracker segue no modo atual.</span>
+            </form>
+
+            <div id="ctl-panel" hidden>
+                <div class="ctl-body">
+                    <div class="seg" role="group" aria-label="Modo dos servos">
+                        <button type="button" data-mode="auto">Automático</button>
+                        <button type="button" data-mode="manual">Manual</button>
+                    </div>
+                    <div class="sliders">
+                        <label class="slider">
+                            <span>Horizontal</span>
+                            <input type="range" id="sl-h" min="5" max="175" step="1" value="90">
+                            <output id="out-h">90°</output>
+                            <span class="real">atual: <span id="real-h">—</span>°</span>
+                        </label>
+                        <label class="slider">
+                            <span>Vertical</span>
+                            <input type="range" id="sl-v" min="30" max="150" step="1" value="90">
+                            <output id="out-v">90°</output>
+                            <span class="real">atual: <span id="real-v">—</span>°</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="ctl-foot">
+                    <span class="muted" id="ctl-hint"></span>
+                    <button type="button" class="link" id="ctl-logout">Bloquear controle</button>
+                </div>
+            </div>
+            <div class="ctl-msg" id="ctl-msg"></div>
         </section>
 
         <section class="row">
@@ -364,7 +450,12 @@
             return "gerando e carregando";
         }
 
+        let lastReading = null;
+
         function updateCurrent(r) {
+            lastReading = r;
+            document.querySelector("#real-h").textContent = fmt(r.servo_h, 0);
+            document.querySelector("#real-v").textContent = fmt(r.servo_v, 0);
             document.querySelector("#k-voltage").textContent = fmt(r.voltage, 2);
             document.querySelector("#k-current").textContent = fmt(r.current, 1);
             document.querySelector("#k-power").textContent = fmt(r.power, 1);
@@ -436,6 +527,7 @@
             };
             ws.onmessage = (ev) => {
                 const msg = JSON.parse(ev.data);
+                if (msg.event === "controle") { ctl.state = msg.data; renderControl(); return; }
                 if (msg.event !== "nova_leitura") return;
                 pushToCharts(msg.data);
                 updateCharts();
@@ -445,7 +537,7 @@
             ws.onclose = () => {
                 statusEl.classList.remove("online");
                 statusText.textContent = "Desconectado — reconectando…";
-                setTimeout(() => { loadHistory(); connect(); }, 3000);
+                setTimeout(() => { loadHistory(); loadControl(); connect(); }, 3000);
             };
             // Ping periódico para manter a conexão viva em proxies (ex.: Render)
             const ping = setInterval(() => {
@@ -453,6 +545,144 @@
                 else if (ws.readyState === WebSocket.CLOSED) clearInterval(ping);
             }, 25000);
         }
+
+        // ---------- Controle dos servos ----------
+        // A senha fica só nesta aba (sessionStorage) e vai no cabeçalho X-Control-Password.
+        const ctl = { state: null, pass: sessionStorage.getItem("ctlPass"), dragging: false };
+        const $ = (sel) => document.querySelector(sel);
+        const slH = $("#sl-h"), slV = $("#sl-v");
+
+        function ctlMsg(text) { $("#ctl-msg").textContent = text || ""; }
+
+        function errorText(json, fallback) {
+            return json && typeof json.detail === "string" ? json.detail : fallback;
+        }
+
+        function clamp(v, [lo, hi]) { return Math.min(hi, Math.max(lo, Math.round(v))); }
+
+        function setSlider(sl, out, v) { sl.value = v; out.textContent = v + "°"; }
+
+        function renderControl() {
+            const s = ctl.state;
+            if (!s) return;
+            const manual = s.mode === "manual";
+
+            const badge = $("#ctl-mode");
+            badge.textContent = manual ? "Manual" : "Automático";
+            badge.classList.toggle("manual", manual);
+
+            $("#ctl-device").textContent = s.device_online
+                ? "ESP32 recebendo comandos"
+                : s.device_seen_ago_s == null
+                    ? "ESP32 ainda não consultou o controle"
+                    : `ESP32 sem contato há ${Math.round(s.device_seen_ago_s)} s`;
+
+            $("#ctl-disabled").hidden = s.enabled;
+            $("#ctl-login").hidden = !s.enabled || !!ctl.pass;
+            $("#ctl-panel").hidden = !s.enabled || !ctl.pass;
+
+            [slH.min, slH.max] = s.limits.servo_h;
+            [slV.min, slV.max] = s.limits.servo_v;
+            document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === s.mode));
+            slH.disabled = slV.disabled = !manual;
+            $("#ctl-hint").textContent = manual
+                ? "Arraste os sliders para mover os servos."
+                : "No automático o tracker segue a luz. Escolha Manual para mover os servos.";
+
+            if (manual && !ctl.dragging && s.servo_h != null) {
+                setSlider(slH, $("#out-h"), s.servo_h);
+                setSlider(slV, $("#out-v"), s.servo_v);
+            }
+        }
+
+        async function loadControl() {
+            try {
+                const res = await fetch("/api/control");
+                ctl.state = (await res.json()).data;
+                renderControl();
+            } catch (_) { /* servidor fora do ar: tenta de novo no próximo ciclo */ }
+        }
+
+        function lockControl(message) {
+            ctl.pass = null;
+            sessionStorage.removeItem("ctlPass");
+            renderControl();
+            ctlMsg(message);
+        }
+
+        async function sendControl(body) {
+            try {
+                const res = await fetch("/api/control", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "X-Control-Password": ctl.pass },
+                    body: JSON.stringify(body),
+                });
+                const json = await res.json().catch(() => null);
+                if (res.status === 401) return lockControl("A senha não é mais válida. Digite de novo.");
+                if (!res.ok) return ctlMsg(errorText(json, `Erro ${res.status} ao enviar o comando`));
+                ctlMsg("");
+                ctl.state = json.data;
+                renderControl();
+            } catch (_) {
+                ctlMsg("Sem conexão com o servidor.");
+            }
+        }
+
+        $("#ctl-login").addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const pass = $("#ctl-pass").value;
+            ctlMsg("Verificando…");
+            try {
+                const res = await fetch("/api/control/login", { method: "POST", headers: { "X-Control-Password": pass } });
+                const json = await res.json().catch(() => null);
+                if (!res.ok) return ctlMsg(res.status === 401 ? "Senha incorreta." : errorText(json, `Erro ${res.status}`));
+                ctl.pass = pass;
+                sessionStorage.setItem("ctlPass", pass);
+                $("#ctl-pass").value = "";
+                ctlMsg("");
+                renderControl();
+            } catch (_) {
+                ctlMsg("Sem conexão com o servidor.");
+            }
+        });
+
+        $("#ctl-logout").addEventListener("click", () => lockControl(""));
+
+        document.querySelectorAll(".seg button").forEach((btn) => btn.addEventListener("click", () => {
+            const mode = btn.dataset.mode;
+            if (!ctl.state || ctl.state.mode === mode) return;
+            if (mode === "auto") return sendControl({ mode: "auto" });
+            // Ao entrar no manual, começa da posição atual para os servos não darem um salto
+            const lim = ctl.state.limits;
+            const h = clamp(lastReading ? lastReading.servo_h : slH.value, lim.servo_h);
+            const v = clamp(lastReading ? lastReading.servo_v : slV.value, lim.servo_v);
+            setSlider(slH, $("#out-h"), h);
+            setSlider(slV, $("#out-v"), v);
+            sendControl({ mode: "manual", servo_h: h, servo_v: v });
+        }));
+
+        // Enquanto arrasta: envia no máximo a cada 200 ms (e sempre o último valor ao soltar)
+        let pending = null, sendTimer = null, dragTimer = null;
+        function flushSlider() {
+            if (!pending) { clearInterval(sendTimer); sendTimer = null; return; }
+            const body = pending;
+            pending = null;
+            sendControl(body);
+        }
+        function onSlider() {
+            $("#out-h").textContent = slH.value + "°";
+            $("#out-v").textContent = slV.value + "°";
+            ctl.dragging = true;
+            clearTimeout(dragTimer);
+            dragTimer = setTimeout(() => { ctl.dragging = false; }, 1000);
+            pending = { mode: "manual", servo_h: Number(slH.value), servo_v: Number(slV.value) };
+            if (!sendTimer) { flushSlider(); sendTimer = setInterval(flushSlider, 200); }
+        }
+        slH.addEventListener("input", onSlider);
+        slV.addEventListener("input", onSlider);
+
+        loadControl();
+        setInterval(loadControl, 3000);  // atualiza o status "ESP32 recebendo comandos"
 
         loadHistory().finally(connect);
     </script>
