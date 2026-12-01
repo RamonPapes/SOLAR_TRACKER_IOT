@@ -85,7 +85,8 @@
         .status .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--critical); }
         .status.online .dot { background: var(--good); }
 
-        main { padding: 20px 24px 40px; display: grid; gap: 16px; max-width: 1400px; margin: 0 auto; }
+        main { padding: 20px 24px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 1400px; margin: 0 auto; }
+        @media (max-width: 600px) { main { padding: 16px 12px 32px; } }
 
         .card {
             background: var(--surface);
